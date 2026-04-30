@@ -21,6 +21,34 @@ module "aws_vpc" {
   }
 }
 
+module "aws_instance_sg" {
+  source = "./modules/aws/security-groups"
+  name   = "aws-instance-sg"
+  vpc_id = module.aws_vpc.vpc_id
+  ingress_rules = [
+    {
+      description     = "Allow SSH From anywhere"
+      from_port       = 22
+      to_port         = 22
+      protocol        = "tcp"
+      security_groups = []
+      cidr_blocks     = ["0.0.0.0/0"]
+    }
+  ]
+  egress_rules = [
+    {
+      description = "Allow all outbound traffic"
+      from_port   = 0
+      to_port     = 0
+      protocol    = "-1"
+      cidr_blocks = ["0.0.0.0/0"]
+    }
+  ]
+  tags = {
+    Name = "aws-instance-sg"
+  }
+}
+
 data "aws_ami" "ubuntu" {
   most_recent = true
 
@@ -42,14 +70,16 @@ data "aws_key_pair" "key_pair" {
 }
 
 module "aws_instance" {
-  source                      = "./modules/aws/ec2"
-  name                        = "destination-test-instance"
+  source = "./modules/aws/ec2"
+  count  = var.aws_instance_count
+
+  name                        = "destination-test-instance-${count.index}"
   ami                         = data.aws_ami.ubuntu.id
   instance_type               = "t2.micro"
   associate_public_ip_address = true
   key_name                    = data.aws_key_pair.key_pair.key_name
-  subnet_id                   = module.destination_vpc.public_subnets[0]
-  security_groups             = [module.destination_test_instance_sg.id]
+  subnet_id                   = module.aws_vpc.public_subnets[count.index % length(module.aws_vpc.public_subnets)]
+  security_groups             = [module.aws_instance_sg.id]
   user_data                   = filebase64("${path.module}/scripts/user_data.sh")
 }
 
@@ -65,31 +95,14 @@ module "gcp_vpc" {
   subnets = [
     {
       ip_cidr_range            = "10.1.0.0/16"
-      name                     = "source-subnet"
+      name                     = "gcp-subnet"
       private_ip_google_access = true
       purpose                  = "PRIVATE"
-      region                   = var.source_location
+      region                   = var.gcp_location
       role                     = "ACTIVE"
     }
   ]
   firewall_data = [
-    {
-      name = "gcp-dms-firewall-ingress"
-      source_ranges = [
-        "10.0.0.0/16",
-        "10.2.0.0/20",
-        "10.0.1.0/24",
-        "10.0.2.0/24",
-        "10.0.3.0/24"
-      ]
-      direction = "INGRESS"
-      allow_list = [
-        {
-          protocol = "tcp"
-          ports    = ["3306"]
-        }
-      ]
-    },
     {
       name = "gcp-dms-firewall-ssh"
       source_ranges = [
@@ -102,28 +115,20 @@ module "gcp_vpc" {
           ports    = ["22"]
         }
       ]
-    },
-    {
-      name               = "gcp-dms-firewall-egress"
-      destination_ranges = ["10.0.0.0/16", "10.2.0.0/20"]
-      direction          = "EGRESS"
-      allow_list = [
-        {
-          protocol = "tcp"
-          ports    = ["3306"]
-        }
-      ]
     }
   ]
 }
 
 resource "google_compute_address" "gcp_vm_ip" {
-  name = "gcp-vm-public-ip"
+  count = var.gcp_instance_count
+  name  = "gcp-vm-public-ip-${count.index}"
 }
 
 module "gcp_instance" {
-  source                    = "./modules/gcp/compute"
-  name                      = "source-test-instance"
+  source = "./modules/gcp/compute"
+  count  = var.gcp_instance_count
+
+  name                      = "source-test-instance-${count.index}"
   machine_type              = "e2-micro"
   zone                      = "${var.gcp_location}-a"
   metadata_startup_script   = file("${path.module}/scripts/user_data.sh")
@@ -132,11 +137,11 @@ module "gcp_instance" {
   image                     = "ubuntu-os-cloud/ubuntu-2004-focal-v20220712"
   network_interfaces = [
     {
-      network    = module.source_vpc.vpc_id
-      subnetwork = module.source_vpc.subnets[0].id
+      network    = module.gcp_vpc.vpc_id
+      subnetwork = module.gcp_vpc.subnets[0].id
       access_configs = [
         {
-          nat_ip = google_compute_address.gcp_vm_ip.address
+          nat_ip = google_compute_address.gcp_vm_ip[count.index].address
         }
       ]
     }
